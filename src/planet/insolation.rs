@@ -91,7 +91,11 @@ pub fn surface_temperature(q: f64, env: &EnvParams) -> f64 {
 
 /// Sea-level temperature (°C) of level ground at latitude asin(`sin_lat`).
 pub fn level_temperature(sin_lat: f64, env: &EnvParams) -> f64 {
-    let q = annual_insolation(sin_lat, env.axial_tilt_deg as f64, env.solar_constant_w_m2 as f64);
+    let q = annual_insolation(
+        sin_lat,
+        env.axial_tilt_deg as f64,
+        env.solar_constant_w_m2 as f64,
+    );
     surface_temperature(q, env)
 }
 
@@ -136,7 +140,10 @@ mod tests {
         assert!((t(45.0) - 11.0).abs() < 2.0, "45° {}", t(45.0));
         assert!((t(60.0) - 0.0).abs() < 2.0, "60° {}", t(60.0));
         assert!((t(90.0) + 26.0).abs() < 3.0, "pole {}", t(90.0));
-        assert!((t(-30.0) - t(30.0)).abs() < 1e-9, "hemispheres are symmetric");
+        assert!(
+            (t(-30.0) - t(30.0)).abs() < 1e-9,
+            "hemispheres are symmetric"
+        );
     }
 
     #[test]
@@ -192,12 +199,21 @@ mod tests {
                 .lines()
                 .find(|l| l.starts_with(&format!("const {name}: f32 = ")))
                 .unwrap_or_else(|| panic!("{name} missing"));
-            line.split('=').nth(1).unwrap().trim().trim_end_matches(';').parse().unwrap()
+            line.split('=')
+                .nth(1)
+                .unwrap()
+                .trim()
+                .trim_end_matches(';')
+                .parse()
+                .unwrap()
         };
         let env = EnvParams::default();
         let aspect = env.temp_per_w_m2 * (1.0 - env.warm_albedo) * env.aspect_weight;
         assert!((constant("ASPECT_C_PER_W_M2") - aspect as f64).abs() < 1e-4);
-        assert_eq!(constant("SOLAR_CONSTANT_W_M2"), env.solar_constant_w_m2 as f64);
+        assert_eq!(
+            constant("SOLAR_CONSTANT_W_M2"),
+            env.solar_constant_w_m2 as f64
+        );
         assert!((constant("AXIAL_TILT_DEG") - env.axial_tilt_deg as f64).abs() < 1e-6);
         assert!((constant("LAPSE_RATE_C_PER_M") - env.lapse_rate_c_per_m as f64).abs() < 1e-9);
     }
