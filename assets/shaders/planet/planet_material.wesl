@@ -200,7 +200,8 @@ fn detail_noise(dir: vec3<f32>, pixel_m: f32, seed: u32) -> f32 {
 
 // Land colour: bare ground by biome, then grass, shrubs and trees by their live cover.
 // Up close, noise breaks the smooth cover fields into groves and clearings.
-fn biome_color(dir: vec3<f32>, h: f32, slope: f32, pixel_m: f32) -> vec3<f32> {
+// `n` is the planet-local surface normal.
+fn biome_color(dir: vec3<f32>, h: f32, slope: f32, n: vec3<f32>, pixel_m: f32) -> vec3<f32> {
     var c = sample_biome_albedo(dir);
     var plants = sample_plants(dir);
     let n_tree = detail_noise(dir, pixel_m, 7u);
@@ -225,16 +226,31 @@ fn biome_color(dir: vec3<f32>, h: f32, slope: f32, pixel_m: f32) -> vec3<f32> {
     // walls), grey rock elsewhere.
     c = mix(vec3(0.76, 0.70, 0.50), c, smoothstep(2.0, 30.0, h));
     // Sandstone only in warm dry country, not on cold dry mountains.
-    let warm_rock = smoothstep(-2.0, 6.0, local_temperature(dir, h));
+    let warm_rock = smoothstep(-2.0, 6.0, local_temperature(dir, h, n));
     let dry = warm_rock * smoothstep(0.32, 0.16, precipitation(sample_field(MOISTURE, dir), dir));
     let rock = mix(vec3(0.35, 0.30, 0.27), strata_color(dir, h, pixel_m), dry);
     c = mix(c, rock, smoothstep(0.35, 0.6, slope));
-    return mix(c, vec3(0.92, 0.94, 0.97), snow_cover(dir, h, slope, pixel_m));
+    return mix(c, vec3(0.92, 0.94, 0.97), snow_cover(dir, h, slope, n, pixel_m));
 }
 
 // Mirrors `EnvParams::lapse_rate_c_per_m` and `subtropic_dryness`.
 const LAPSE_RATE_C_PER_M: f32 = 0.0065;
 const SUBTROPIC_DRYNESS: f32 = 0.6;
+// Mirror `EnvParams::solar_constant_w_m2` and `axial_tilt_deg`, and
+// temp_per_w_m2 * (1 - warm_albedo) * aspect_weight: °C per W/m² of extra sun on a slope.
+const SOLAR_CONSTANT_W_M2: f32 = 1361.0;
+const AXIAL_TILT_DEG: f32 = 23.44;
+const ASPECT_C_PER_W_M2: f32 = 0.0483;
+
+// Annual-mean sunlight on a surface whose normal has `sin_lat` along the spin axis. The
+// bake integrates it exactly (`annual_insolation` in env_params.wesl); per pixel the
+// two-term Legendre fit is close enough (within ~3%): S/4 (1 - 5/8 P2(cos tilt) P2(x)).
+fn insolation_fit(sin_lat: f32) -> f32 {
+    let c = cos(radians(AXIAL_TILT_DEG));
+    let p2_tilt = 0.5 * (3.0 * c * c - 1.0);
+    let p2 = 0.5 * (3.0 * sin_lat * sin_lat - 1.0);
+    return 0.25 * SOLAR_CONSTANT_W_M2 * (1.0 - 0.625 * p2_tilt * p2);
+}
 
 // Same as `precipitation` in `env_params.wesl`: moisture, dried out in the subtropics.
 fn precipitation(moisture: f32, dir: vec3<f32>) -> f32 {
@@ -243,17 +259,20 @@ fn precipitation(moisture: f32, dir: vec3<f32>) -> f32 {
     return moisture * (1.0 - SUBTROPIC_DRYNESS * belt);
 }
 
-// 0..1 snow on the ground. The baked temperature is for the ~20 km texel's mean height, so
-// it is corrected by the lapse rate to the actual height: peaks above the snow line are
-// white even where the texel around them is not. Noise makes the snow line ragged, and
-// cliffs too steep to hold snow stay bare unless it is very cold (ice caps, glaciers).
-fn local_temperature(dir: vec3<f32>, h: f32) -> f32 {
+// 0..1 snow on the ground. The baked temperature is for the ~20 km texel's mean height and
+// slope, so it is corrected to this spot: by the lapse rate to the actual height (peaks
+// above the snow line are white even where the texel around them is not), and by the sun
+// the local slope catches: slopes facing the equator are warmer and keep less snow, slopes
+// facing the pole colder. Noise makes the snow line ragged, and cliffs too steep to hold
+// snow stay bare unless it is very cold (ice caps, glaciers).
+fn local_temperature(dir: vec3<f32>, h: f32, n: vec3<f32>) -> f32 {
     let field_h = max(sample_field(HEIGHT, dir), 0.0);
-    return sample_field(TEMPERATURE, dir) - LAPSE_RATE_C_PER_M * (h - field_h);
+    let aspect = ASPECT_C_PER_W_M2 * (insolation_fit(n.y) - insolation_fit(dir.y));
+    return sample_field(TEMPERATURE, dir) - LAPSE_RATE_C_PER_M * (h - field_h) + aspect;
 }
 
-fn snow_cover(dir: vec3<f32>, h: f32, slope: f32, pixel_m: f32) -> f32 {
-    let t = local_temperature(dir, h);
+fn snow_cover(dir: vec3<f32>, h: f32, slope: f32, n: vec3<f32>, pixel_m: f32) -> f32 {
+    let t = local_temperature(dir, h, n);
     let ragged = t + 4.0 * detail_noise(dir, pixel_m, 700u);
     let cold = smoothstep(-1.0, -5.0, ragged);
     let holds = 1.0 - smoothstep(0.4, 0.75, slope);
@@ -565,7 +584,7 @@ fn shade(
     var reflectance = 0.5;
     let live = material.show_biomes > 0.5;
     if h >= 0.0 && live {
-        color = biome_color(dir, h, slope * 8.0, pixel_m);
+        color = biome_color(dir, h, slope * 8.0, world_n, pixel_m);
     }
     if h >= 0.0 {
         // Rivers and lakes: strong flow or standing water on land. The fields are ~20 km

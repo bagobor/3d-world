@@ -3,6 +3,7 @@
 pub mod birds;
 pub mod camera;
 pub mod fauna;
+pub mod insolation;
 pub mod insects;
 pub mod lod;
 pub mod marine;
@@ -46,7 +47,8 @@ pub const FLUX: &str = "flux";
 pub const DISCHARGE: &str = "discharge";
 /// 0..1, carried inland from oceans, lakes and rivers.
 pub const MOISTURE: &str = "moisture";
-/// Mean annual temperature, °C (static: there is no climate simulation).
+/// Mean annual temperature, °C, from the sunlight each spot receives (static: there is no
+/// climate simulation or seasons; see [`insolation`]).
 pub const TEMPERATURE: &str = "temperature";
 /// Biome class index ([`Biome`]), stored as f32.
 pub const BIOME: &str = "biome";
@@ -71,7 +73,7 @@ pub const SMALL_FAUNA: &str = "small_fauna";
 pub const CLOUD_NOISE: &str = "cloud_noise";
 
 /// Bump when generation changes, so cached planets from older generators are not loaded.
-pub const GENERATOR_VERSION: &str = "planet-v1";
+pub const GENERATOR_VERSION: &str = "planet-v2";
 
 /// Biome classes in the `biome` field. Keep in sync with `shaders/planet/env_params.wesl`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,11 +220,26 @@ pub struct EnvParams {
     pub barrier_height_m: f32,
     pub lake_depth_m: f32,
     pub river_discharge: f32,
-    pub equator_temp_c: f32,
-    pub pole_temp_c: f32,
+    /// Sunlight at the top of the atmosphere, on a surface facing the sun (W/m²).
+    pub solar_constant_w_m2: f32,
+    /// Obliquity: the angle between the spin axis (+Y) and the orbit's normal (degrees).
+    pub axial_tilt_deg: f32,
     pub lapse_rate_c_per_m: f32,
     pub subtropic_dryness: f32,
-    pub _pad: [f32; 3],
+    /// Reflected share of sunlight on open land and sea.
+    pub warm_albedo: f32,
+    /// Reflected share of sunlight on snow and ice.
+    pub ice_albedo: f32,
+    /// °C per W/m² of absorbed sunlight: 1 / (radiative + transport coefficient).
+    pub temp_per_w_m2: f32,
+    /// Temperature where a snow-free surface gets the planet-mean sunlight (°C).
+    pub mean_temp_c: f32,
+    /// 0..1: how much of a slope's extra (or missing) sunlight the air above it feels.
+    pub aspect_weight: f32,
+    /// At or below this temperature the ground is fully snow-covered (°C).
+    pub ice_full_c: f32,
+    /// At or above this temperature there is no snow cover (°C).
+    pub ice_free_c: f32,
 }
 
 impl Default for EnvParams {
@@ -233,11 +250,20 @@ impl Default for EnvParams {
             barrier_height_m: 1_500.0,
             lake_depth_m: 20.0,
             river_discharge: 0.1,
-            equator_temp_c: 28.0,
-            pole_temp_c: -30.0,
+            // Earth's sun and tilt. The energy balance is fitted to Earth's zonal-mean
+            // temperatures: about 28 °C at the equator, 11 °C at 45°, 0 °C at 60° and
+            // -25 °C at the poles (see `insolation.rs`).
+            solar_constant_w_m2: 1361.0,
+            axial_tilt_deg: 23.44,
             lapse_rate_c_per_m: 0.0065,
             subtropic_dryness: 0.6,
-            _pad: [0.0; 3],
+            warm_albedo: 0.3,
+            ice_albedo: 0.7,
+            temp_per_w_m2: 0.23,
+            mean_temp_c: 16.0,
+            aspect_weight: 0.3,
+            ice_full_c: -30.0,
+            ice_free_c: -5.0,
         }
     }
 }
