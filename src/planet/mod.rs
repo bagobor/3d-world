@@ -1,7 +1,9 @@
 //! The planet: declares its simulation fields and passes, and renders the result.
 
+pub mod birds;
 pub mod camera;
 pub mod fauna;
+pub mod insects;
 pub mod lod;
 pub mod marine;
 pub mod mesh;
@@ -62,6 +64,9 @@ pub const FIRE: &str = "fire";
 /// Live animal populations: r grazers, g predators (density, ~1 = what the best pasture
 /// feeds), b grass and a shrub cover eaten this step.
 pub const ANIMALS: &str = "animals";
+/// Live insect and bird populations: r insects, g birds (density, ~1 = what the richest
+/// habitat feeds), b insects eaten by birds this step, a the insects' carrying capacity.
+pub const SMALL_FAUNA: &str = "small_fauna";
 /// The clouds' warped noise, baked once (see `shaders/planet/cloud_field.wesl`).
 pub const CLOUD_NOISE: &str = "cloud_noise";
 
@@ -133,6 +138,8 @@ const FIRE_SPREAD: &str = "fire_spread";
 const ANIMALS_INIT: &str = "animals_init";
 const CLOUD_BAKE: &str = "cloud_bake";
 const ANIMALS_STEP: &str = "animals_step";
+const SMALL_FAUNA_INIT: &str = "small_fauna_init";
+const SMALL_FAUNA_STEP: &str = "small_fauna_step";
 
 /// Mirrors `TerrainParams` in `shaders/planet/terrain_params.wesl`.
 #[repr(C)]
@@ -332,6 +339,48 @@ impl Default for AnimalParams {
     }
 }
 
+/// Mirrors `SmallFaunaParams` in `shaders/planet/small_fauna_params.wesl`, where the units
+/// are documented. One live step is about a month.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SmallFaunaParams {
+    pub insect_growth: f32,
+    pub insect_diffusion: f32,
+    pub eat_rate: f32,
+    pub eat_half: f32,
+    pub bird_gain: f32,
+    pub seed_food: f32,
+    pub bird_death: f32,
+    pub bird_crowding: f32,
+    pub bird_diffusion: f32,
+    pub bird_taxis: f32,
+    pub immigration: f32,
+    pub fire_kill_insects: f32,
+    pub fire_kill_birds: f32,
+    pub _pad: [f32; 3],
+}
+
+impl Default for SmallFaunaParams {
+    fn default() -> Self {
+        Self {
+            insect_growth: 0.5,
+            insect_diffusion: 0.02,
+            eat_rate: 0.4,
+            eat_half: 0.4,
+            bird_gain: 0.35,
+            seed_food: 0.02,
+            bird_death: 0.05,
+            bird_crowding: 0.06,
+            bird_diffusion: 0.12,
+            bird_taxis: 0.2,
+            immigration: 0.001,
+            fire_kill_insects: 0.8,
+            fire_kill_birds: 0.1,
+            _pad: [0.0; 3],
+        }
+    }
+}
+
 pub struct PlanetPlugin {
     /// Vertices along one cube-face edge of the preview mesh shown while generating.
     pub mesh_subdivisions: u32,
@@ -371,11 +420,14 @@ impl Plugin for PlanetPlugin {
             MaterialPlugin::<CloudMaterial>::default(),
             MaterialPlugin::<VegetationMaterial>::default(),
             MaterialPlugin::<weather::PrecipitationMaterial>::default(),
+            MaterialPlugin::<insects::InsectMaterial>::default(),
         ))
         .init_resource::<Vegetation>()
         .init_resource::<weather::Weather>()
         .init_resource::<marine::Marine>()
         .init_resource::<fauna::Fauna>()
+        .init_resource::<birds::Birds>()
+        .init_resource::<insects::Insects>()
         .insert_resource(PlanetConfig {
             mesh_subdivisions: self.mesh_subdivisions,
             height_exaggeration: self.height_exaggeration,
@@ -412,6 +464,14 @@ impl Plugin for PlanetPlugin {
                 weather::apply_weather.after(weather::update_weather),
                 marine::update_marine
                     .after(camera::clamp_camera)
+                    .before(camera::apply_floating_origin),
+                birds::update_birds
+                    .after(camera::clamp_camera)
+                    .after(fauna::read_densities)
+                    .before(camera::apply_floating_origin),
+                insects::update_insects
+                    .after(camera::clamp_camera)
+                    .after(fauna::read_densities)
                     .before(camera::apply_floating_origin),
             ),
         );
@@ -536,6 +596,7 @@ fn declare_simulation(mut graph: ResMut<SimGraph>) {
     let env = EnvParams::default();
     let plants = PlantParams::default();
     let animals = AnimalParams::default();
+    let small_fauna = SmallFaunaParams::default();
     let generate = |pass: SimPass| pass.phase(SimPhase::Generate);
     // Both entry points of plants_settle.wesl share one binding layout.
     let settle = |entry: &'static str| {
@@ -562,6 +623,7 @@ fn declare_simulation(mut graph: ResMut<SimGraph>) {
         .add_field(PLANTS_LAG, FieldFormat::Rgba32Float)
         .add_field(FIRE, FieldFormat::R32Float)
         .add_field(ANIMALS, FieldFormat::Rgba32Float)
+        .add_field(SMALL_FAUNA, FieldFormat::Rgba32Float)
         .add_field(CLOUD_NOISE, FieldFormat::Rgba16Float)
         // Initial state.
         .add_pass(generate(
@@ -692,6 +754,20 @@ fn declare_simulation(mut graph: ResMut<SimGraph>) {
             .with_params(animals),
         )
         .add_pass(
+            SimPass::new(
+                SMALL_FAUNA_INIT,
+                "shaders/planet/small_fauna_init.wesl",
+                "small_fauna_init",
+            )
+            .read(PLANTS)
+            .read(TEMPERATURE)
+            .read(MOISTURE)
+            .read(BIOME)
+            .write(SMALL_FAUNA)
+            .trigger(PassTrigger::OnReset)
+            .with_params(small_fauna),
+        )
+        .add_pass(
             SimPass::new(CLOUD_BAKE, "shaders/planet/cloud_bake.wesl", "cloud_bake")
                 .write(CLOUD_NOISE)
                 .trigger(PassTrigger::OnReset),
@@ -709,6 +785,22 @@ fn declare_simulation(mut graph: ResMut<SimGraph>) {
             .read(BIOME)
             .write(ANIMALS)
             .with_params(animals),
+        )
+        // Insects and the birds that eat them.
+        .add_pass(
+            SimPass::new(
+                SMALL_FAUNA_STEP,
+                "shaders/planet/small_fauna_step.wesl",
+                "small_fauna_step",
+            )
+            .read(SMALL_FAUNA)
+            .read(PLANTS)
+            .read(FIRE)
+            .read(TEMPERATURE)
+            .read(MOISTURE)
+            .read(BIOME)
+            .write(SMALL_FAUNA)
+            .with_params(small_fauna),
         )
         .add_pass(
             SimPass::new(

@@ -85,6 +85,11 @@ impl Weather {
         cloud_density(dir, moisture, time)
     }
 
+    /// Baked moisture (0..1) at a direction.
+    pub fn moisture(&self, dir: DVec3) -> f64 {
+        self.moisture.as_ref().map_or(0.5, |m| m.sample(dir))
+    }
+
     /// Air temperature at a direction and height above sea level, in °C.
     pub fn temperature(&self, dir: DVec3, height_m: f64) -> f64 {
         let (Some(t), Some(h)) = (&self.temperature, &self.height) else {

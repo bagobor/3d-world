@@ -18,7 +18,7 @@ use bevy::{
 };
 
 use super::{
-    ANIMALS,
+    ANIMALS, SMALL_FAUNA,
     camera::PlanetCamera,
     lod::{NodeId, TerrainLod},
     surface::{dir_to_face, dir_to_face_st},
@@ -102,15 +102,19 @@ struct Densities {
 }
 
 impl Densities {
-    fn at(&self, dir: DVec3) -> (f64, f64) {
+    fn texel(&self, dir: DVec3) -> [f32; 4] {
         if self.texels.is_empty() {
-            return (0.0, 0.0);
+            return [0.0; 4];
         }
         let face = dir_to_face(dir);
         let st = dir_to_face_st(face, dir);
         let res = self.resolution;
         let c = |v: f64| (((v * 0.5 + 0.5) * res as f64) as usize).min(res - 1);
-        let t = self.texels[(face * res + c(st.y)) * res + c(st.x)];
+        self.texels[(face * res + c(st.y)) * res + c(st.x)]
+    }
+
+    fn at(&self, dir: DVec3) -> (f64, f64) {
+        let t = self.texel(dir);
         (t[0] as f64, t[1] as f64)
     }
 }
@@ -126,9 +130,12 @@ struct Assets3d {
 #[derive(Resource, Default)]
 pub struct Fauna {
     densities: Densities,
-    /// Readbacks received so far.
+    /// Insect and bird densities (the `small_fauna` field), for `birds` and `insects`.
+    small: Densities,
+    /// Readbacks received so far (of both fields).
     readbacks: u32,
-    readback_in_flight: bool,
+    /// Readbacks requested and not yet received.
+    readbacks_in_flight: u32,
     since_readback: f32,
     cells: HashSet<NodeId>,
     animals: Vec<Animal>,
@@ -142,6 +149,12 @@ impl Fauna {
     /// Densities have arrived and the cells around the camera are populated.
     pub fn ready(&self) -> bool {
         self.readbacks > 0 && self.settled
+    }
+
+    /// Insect and bird densities at `dir` (about 1 = what the richest habitat feeds), once
+    /// they have been read back.
+    pub fn small_fauna(&self, dir: DVec3) -> Option<(f64, f64)> {
+        (!self.small.texels.is_empty()).then(|| self.small.at(dir))
     }
 
     pub fn count(&self, species: Species) -> usize {
@@ -166,7 +179,7 @@ impl Fauna {
     }
 }
 
-fn rand(state: &mut u64) -> f64 {
+pub(super) fn rand(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *state;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -182,7 +195,7 @@ fn random_tangent(dir: DVec3, rng: &mut u64) -> DVec3 {
 }
 
 /// North and east at `dir`.
-fn frame(dir: DVec3) -> (DVec3, DVec3) {
+pub(super) fn frame(dir: DVec3) -> (DVec3, DVec3) {
     let pole = if dir.y.abs() > 0.999 {
         DVec3::X
     } else {
@@ -383,25 +396,37 @@ fn spawn_animal(
 
 /// Cells of [`CELL_LEVEL`] within `radius` of `cam`.
 fn cells_near(cam: DVec3, radius_m: f64, planet_radius: f64, out: &mut Vec<NodeId>) {
-    fn visit(node: NodeId, cam: DVec3, r: f64, reach: f64, out: &mut Vec<NodeId>) {
+    cells_near_at(CELL_LEVEL, cam, radius_m, planet_radius, out);
+}
+
+/// Quadtree cells of `level` within `radius` of `cam`.
+pub(super) fn cells_near_at(
+    level: u8,
+    cam: DVec3,
+    radius_m: f64,
+    planet_radius: f64,
+    out: &mut Vec<NodeId>,
+) {
+    fn visit(node: NodeId, level: u8, cam: DVec3, r: f64, reach: f64, out: &mut Vec<NodeId>) {
         let d = (node.center_dir() * cam.length()).distance(cam) - node.edge_m(r) * 0.75;
         if d > reach {
             return;
         }
-        if node.level == CELL_LEVEL {
+        if node.level == level {
             out.push(node);
             return;
         }
         for child in node.children() {
-            visit(child, cam, r, reach, out);
+            visit(child, level, cam, r, reach, out);
         }
     }
     for face in 0..6 {
-        visit(NodeId::root(face), cam, planet_radius, radius_m, out);
+        visit(NodeId::root(face), level, cam, planet_radius, radius_m, out);
     }
 }
 
-/// Every few seconds, read the population densities back from the GPU.
+/// Every few seconds, read the population densities back from the GPU: the large animals
+/// (for this module) and the insects and birds (for `birds` and `insects`).
 pub fn read_densities(
     mut commands: Commands,
     mut fauna: ResMut<Fauna>,
@@ -411,37 +436,47 @@ pub fn read_densities(
 ) {
     let Some(fields) = fields else { return };
     fauna.since_readback += time.delta_secs();
-    if !stats.live() || fauna.readback_in_flight {
+    if !stats.live() || fauna.readbacks_in_flight > 0 {
         return;
     }
     if fauna.readbacks > 0 && fauna.since_readback < READBACK_PERIOD_S {
         return;
     }
-    fauna.readback_in_flight = true;
     fauna.since_readback = 0.0;
-    commands
-        .spawn(ReadbackOnce::texture(fields.front(ANIMALS)))
-        .observe(
-            |event: On<ReadbackComplete>, mut fauna: ResMut<Fauna>, mut commands: Commands| {
-                let texels: Vec<[f32; 4]> = event
-                    .data
-                    .as_chunks::<16>()
-                    .0
-                    .iter()
-                    .map(|t| {
-                        let f = |i: usize| f32::from_le_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
-                        [f(0), f(4), f(8), f(12)]
-                    })
-                    .collect();
-                let resolution = ((texels.len() / 6) as f64).sqrt().round() as usize;
-                if resolution * resolution * 6 == texels.len() {
-                    fauna.densities = Densities { resolution, texels };
-                    fauna.readbacks += 1;
-                }
-                fauna.readback_in_flight = false;
-                commands.entity(event.entity).despawn();
-            },
-        );
+    for (field, small) in [(ANIMALS, false), (SMALL_FAUNA, true)] {
+        fauna.readbacks_in_flight += 1;
+        commands
+            .spawn(ReadbackOnce::texture(fields.front(field)))
+            .observe(
+                move |event: On<ReadbackComplete>,
+                      mut fauna: ResMut<Fauna>,
+                      mut commands: Commands| {
+                    let texels: Vec<[f32; 4]> = event
+                        .data
+                        .as_chunks::<16>()
+                        .0
+                        .iter()
+                        .map(|t| {
+                            let f =
+                                |i: usize| f32::from_le_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+                            [f(0), f(4), f(8), f(12)]
+                        })
+                        .collect();
+                    let resolution = ((texels.len() / 6) as f64).sqrt().round() as usize;
+                    fauna.readbacks_in_flight = fauna.readbacks_in_flight.saturating_sub(1);
+                    if resolution * resolution * 6 == texels.len() {
+                        let densities = Densities { resolution, texels };
+                        if small {
+                            fauna.small = densities;
+                        } else {
+                            fauna.densities = densities;
+                            fauna.readbacks += 1;
+                        }
+                    }
+                    commands.entity(event.entity).despawn();
+                },
+            );
+    }
 }
 
 /// Spawns and drops animals as the camera moves, steers them, and places them.

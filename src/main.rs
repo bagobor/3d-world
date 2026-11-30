@@ -32,9 +32,12 @@ use bevy::{
 
 use planet_sim::{
     planet::{
-        self, Biome, CameraControl, PlanetPlugin, camera,
+        self, Biome, CameraControl, PlanetPlugin,
+        birds::{BirdKind, Birds},
+        camera,
         camera::PlanetCamera,
         fauna::{Fauna, Species},
+        insects::{InsectKind, Insects},
         lod::{LodSettings, TerrainLod},
         marine::Marine,
         vegetation::Vegetation,
@@ -124,7 +127,7 @@ impl Args {
                          [--cache DIR | --no-cache] [--regenerate] \
                          [--resolution N] [--seed N] [--out DIR] \
                          [--yaw RAD] [--pitch RAD] [--distance RADII] [--exaggeration X] \\
-                         [--views planet,orbit,surface,forest,meadow,fly,walk,herd,peaks,canyon,sea,coast,rain,snowfall,storm,reef,kelp] [--no-shadows]"
+                         [--views planet,orbit,surface,forest,meadow,fly,walk,herd,flock,butterflies,fireflies,peaks,canyon,sea,coast,rain,snowfall,storm,reef,kelp] [--no-shadows]"
                     );
                     std::process::exit(0);
                 }
@@ -352,7 +355,13 @@ fn headless_capture(
     mut wait: Local<u32>,
     done: Option<ResMut<CaptureDone>>,
     mut exit: MessageWriter<AppExit>,
-    (weather, mut virtual_time, marine): (Res<Weather>, ResMut<Time<Virtual>>, Res<Marine>),
+    (weather, mut virtual_time, marine, birds, insects): (
+        Res<Weather>,
+        ResMut<Time<Virtual>>,
+        Res<Marine>,
+        Res<Birds>,
+        Res<Insects>,
+    ),
 ) {
     *frames += 1;
     let Some(mut done) = done else {
@@ -413,7 +422,7 @@ fn headless_capture(
     };
     *camera = view;
     *wait += 1;
-    let fauna_ready = fauna.ready();
+    let fauna_ready = fauna.ready() && birds.ready() && insects.ready();
     if name == "herd" && !done.herd_found {
         // Wait for animals around the meadow, then stand back from the nearest herd.
         if let (true, Some(herd)) = (fauna_ready, fauna.nearest_herd(camera.position())) {
@@ -433,6 +442,65 @@ fn headless_capture(
             warn!("headless: no herd found near the meadow");
             done.herd_found = true;
         }
+        return;
+    }
+    if (name == "flock" || name == "butterflies") && !done.wildlife_found {
+        // Wait for birds and insects around the meadow, then go to the nearest flock or
+        // butterflies, and stop the clock so they stay in view until the shot is taken.
+        let found = match name {
+            "flock" => birds.nearest_flock(camera.position(), 5),
+            _ => insects.nearest(InsectKind::Butterfly, camera.position()),
+        };
+        if let (true, Some(target)) = (fauna_ready, found) {
+            let surface = lod.surface().unwrap();
+            let taken = done.taken;
+            let shot = &mut done.shots[taken].1;
+            let target_dir = target.normalize();
+            // Butterflies' home is on the ground; look at where they fly.
+            let target_height =
+                target.length() - shot.radius_m + if name == "flock" { 0.0 } else { 1.3 };
+            let ground = |d: DVec3| surface.height(d, 1.0).max(0.0);
+            let (back, eye_height) = if name == "flock" {
+                let above = target_height - ground(target_dir);
+                (
+                    20.0 + above * 0.35,
+                    if above > 25.0 { above * 0.75 } else { 1.7 },
+                )
+            } else {
+                (4.0, 1.4)
+            };
+            shot.dir = target_dir;
+            shot.heading = 0.9;
+            shot.move_by(-back, 0.0);
+            shot.altitude_m = ground(shot.dir) + eye_height;
+            shot.pitch = ((target_height - shot.altitude_m) / back)
+                .atan()
+                .clamp(-0.4, 0.8);
+            shot.mode = camera::CameraMode::Fly;
+            virtual_time.pause();
+            done.frozen = true;
+            done.wildlife_found = true;
+            *wait = 0;
+        } else if *wait > 600 {
+            warn!("headless: nothing found for the {name} view");
+            done.wildlife_found = true;
+        }
+        return;
+    }
+    if name == "fireflies" && done.weather_placed != Some(done.taken) {
+        // Find a clear dusk now and stop the clock until the view is taken.
+        virtual_time.pause();
+        done.frozen = true;
+        let t = virtual_time.elapsed_secs_wrapped() as f64;
+        let surface = lod.surface().unwrap();
+        let taken = done.taken;
+        match dusk_view(&done.shots[taken].1, surface, &vegetation, &weather, t) {
+            Some(view) => done.shots[taken].1 = view,
+            None => warn!("headless: no clear, warm dusk found for the fireflies view"),
+        }
+        *camera = done.shots[taken].1;
+        done.weather_placed = Some(taken);
+        *wait = 0;
         return;
     }
     if WEATHER_VIEWS.contains(&name) && done.weather_placed != Some(done.taken) {
@@ -468,7 +536,9 @@ fn headless_capture(
     } else if !done.shooting && *wait > 5 && lod.settled() && vegetation.settled() && fauna_ready {
         info!(
             "headless: {name} view, {} chunks, {} vegetation tiles, {} grazers, {} predators, \
-             precipitation {:.2}{}, storm {:.2}, {} fish, {} kelp/coral",
+             precipitation {:.2}{}, storm {:.2}, {} fish, {} kelp/coral, \
+             birds: {} songbirds, {} flockers, {} raptors in {} flocks, \
+             insects: {} in {} swarms ({})",
             lod.drawn(),
             vegetation.drawn(),
             fauna.count(Species::Grazer),
@@ -478,6 +548,20 @@ fn headless_capture(
             weather.storm,
             marine.fish_count(),
             marine.static_count(),
+            birds.count(BirdKind::Songbird),
+            birds.count(BirdKind::Flocker),
+            birds.count(BirdKind::Raptor),
+            birds.flocks(),
+            InsectKind::ALL
+                .iter()
+                .map(|k| insects.count(*k))
+                .sum::<usize>(),
+            insects.swarms(),
+            InsectKind::ALL
+                .iter()
+                .map(|k| format!("{} {}", insects.count(*k), k.name()))
+                .collect::<Vec<_>>()
+                .join(", "),
         );
         done.shooting = true;
         take_screenshot(&mut commands, &target, &args, name);
@@ -488,12 +572,14 @@ fn headless_capture(
         exit.write(AppExit::error());
     }
     if done.shooting && done.screenshot_saved {
-        if WEATHER_VIEWS.contains(&name) {
+        if WEATHER_VIEWS.contains(&name) || done.frozen {
             virtual_time.unpause();
+            done.frozen = false;
         }
         done.shooting = false;
         done.screenshot_saved = false;
         done.taken += 1;
+        done.wildlife_found = false;
         *wait = 0;
     }
 }
@@ -690,6 +776,11 @@ fn shots(
         ("walk", walk),
         // Moved next to the nearest herd once animals are about.
         ("herd", meadow),
+        // Moved next to the nearest flock of birds, and butterflies, once they are about.
+        ("flock", meadow),
+        ("butterflies", meadow),
+        // Placed at dusk under a clear sky when its turn comes.
+        ("fireflies", meadow),
         ("peaks", peaks),
         ("canyon", canyon),
         ("sea", sea),
@@ -717,6 +808,47 @@ fn walk_on(start: &PlanetCamera, heading: f64) -> PlanetCamera {
 const WEATHER_VIEWS: [&str; 5] = ["rain", "snowfall", "storm", "reef", "kelp"];
 
 /// A spot on land where the weather matches the view `name`, at time `t`.
+/// Fireflies: a warm, damp meadow or wood just after sunset under a clear sky at time `t`,
+/// looking towards the afterglow.
+fn dusk_view(
+    view: &PlanetCamera,
+    surface: &planet::surface::PlanetSurface,
+    vegetation: &Vegetation,
+    weather: &Weather,
+    t: f64,
+) -> Option<PlanetCamera> {
+    let sun = SUN_DIRECTION.normalize().as_dvec3();
+    let n = 40_000;
+    let dir = (0..n)
+        .map(|i| {
+            // Fibonacci sphere.
+            let y = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
+            let r = (1.0 - y * y).sqrt();
+            let a = i as f64 * 2.399_963_229_728_653;
+            DVec3::new(r * a.cos(), y, r * a.sin())
+        })
+        .filter(|d| (-0.035..-0.005).contains(&d.dot(sun)))
+        .find(|&d| {
+            let h = surface.height.sample(d);
+            (20.0..800.0).contains(&h)
+                && weather.temperature(d, h) > 14.0
+                && weather.moisture(d) > 0.4
+                && weather.density(d, t) < 0.02
+                && vegetation
+                    .allowed_cover(d)
+                    .is_some_and(|c| c[0] + c[2] > 0.8)
+        })?;
+    let mut out = *view;
+    out.dir = dir;
+    let (north, east, up) = out.frame();
+    let towards_sun = sun - up * up.dot(sun);
+    out.heading = towards_sun.dot(east).atan2(towards_sun.dot(north));
+    out.pitch = -0.04;
+    out.altitude_m = surface.height(dir, 1.0).max(0.0) + 1.7;
+    out.mode = camera::CameraMode::Fly;
+    Some(out)
+}
+
 fn weather_spot(
     name: &str,
     weather: &Weather,
@@ -781,7 +913,7 @@ fn take_screenshot(commands: &mut Commands, target: &CaptureTarget, args: &Args,
 }
 
 /// Fields summarised at the end of a headless run, with a report name per channel.
-const REPORTED_FIELDS: [(&str, &[&str]); 9] = [
+const REPORTED_FIELDS: [(&str, &[&str]); 10] = [
     (planet::HEIGHT, &[planet::HEIGHT]),
     (planet::WATER, &[planet::WATER]),
     (planet::DISCHARGE, &[planet::DISCHARGE]),
@@ -793,6 +925,10 @@ const REPORTED_FIELDS: [(&str, &[&str]); 9] = [
     (
         planet::ANIMALS,
         &["grazers", "predators", "grass_eaten", "shrub_eaten"],
+    ),
+    (
+        planet::SMALL_FAUNA,
+        &["insects", "birds", "insects_eaten", "insect_capacity"],
     ),
 ];
 
@@ -812,6 +948,10 @@ struct CaptureDone {
     retake: bool,
     /// The herd view has been moved next to a herd.
     herd_found: bool,
+    /// The flock or butterflies view has been moved next to them.
+    wildlife_found: bool,
+    /// The clock is stopped for the current view.
+    frozen: bool,
     /// The weather view (by shot index) that has been placed.
     weather_placed: Option<usize>,
     fields: Vec<(&'static str, FieldStats)>,

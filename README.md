@@ -18,6 +18,10 @@ compute: each simulation subsystem is a set of compute passes over planet-wide f
 
 ![herd](docs/herd.png)
 
+| a flock | butterflies | fireflies at dusk |
+|---|---|---|
+| ![flock](docs/flock.png) | ![butterflies](docs/butterflies.png) | ![fireflies](docs/fireflies.png) |
+
 | snow-capped peaks | canyon country |
 |---|---|
 | ![peaks](docs/peaks.png) | ![canyon](docs/canyon.png) |
@@ -70,6 +74,14 @@ compute: each simulation subsystem is a set of compute passes over planet-wide f
   terrain, trees, shrubs and animals, received by everything; plants cast shadows grown in
   exactly as drawn.
 
+- Step 11: birds and insects. Insects and birds are live populations too: insects breed on
+  the plant cover where it is warm and damp, birds eat them and nest in trees and shrubs,
+  and wildfire kills both. Near the camera they become individuals: flocks of songbirds
+  that flit low, land to forage and flush when you come close or a raptor passes over,
+  big murmurations wheeling over grassland, raptors soaring in circles; and gnat clouds,
+  butterflies, dragonflies, beetles and, after sunset, blinking fireflies, all flown on
+  the GPU.
+
 There is no climate simulation and no seasons: the environment maps are static.
 
 The plan's steps are all in; what's next is open.
@@ -104,11 +116,12 @@ The first start with a given seed and resolution generates the planet
 (about 36 MiB at 512²). Later starts load that file in well under a second. `--no-cache`
 turns the cache off, `--cache DIR` moves it.
 
-Headless mode renders offscreen and saves seventeen views, `planet.png` (whole planet),
+Headless mode renders offscreen and saves twenty views, `planet.png` (whole planet),
 `orbit.png` (low orbit), `surface.png` (40 m above hilly land near the middle of the first
 view), `forest.png` (45 m over the nearest forest), `meadow.png` (eye height in the
 nearest grassland), `fly.png` (fly mode, 600 m up), `walk.png` (walk mode, eye height) and
-`herd.png` (next to the nearest herd), `peaks.png` (the highest summit outside the polar
+`herd.png` (next to the nearest herd), `flock.png` and `butterflies.png` (next to the
+nearest flock of birds and butterflies), `fireflies.png` (a warm meadow just after sunset), `peaks.png` (the highest summit outside the polar
 caps, from 25 km) `canyon.png` (down in the deepest canyon in view), `sea.png` (7 m above open sea) and
 `coast.png` (in the shallows, looking at a beach), and `rain.png`, `snowfall.png` and
 `storm.png`, and `reef.png` and `kelp.png` (diving 3.5 m down over a warm or cool shallow
@@ -135,6 +148,8 @@ src/planet/       the planet: declares fields + passes, renders from them
   sky.rs          atmosphere
   vegetation.rs   grass, shrub and tree tiles near the camera
   fauna.rs        individual animals near the camera, from the population fields
+  birds.rs        flocks of birds near the camera (boids, landing, soaring)
+  insects.rs      insect swarms near the camera, animated in the vertex shader
 assets/shaders/
   sim/common.wesl         globals, cube-sphere addressing, cross-face neighbours, noise
   planet/terrain_*.wesl   terrain passes
@@ -142,6 +157,8 @@ assets/shaders/
   planet/moisture_spread.wesl, generation_finalize.wesl   environment maps + biomes
   planet/plants_*.wesl, fire_spread.wesl                  live plant ecosystem
   planet/animal_params.wesl, animals_*.wesl               live animal populations
+  planet/small_fauna_*.wesl     live insect and bird populations
+  planet/insects.wesl           flies, flaps and lights insect swarms
   planet/planet_material.wesl   displaces + shades the planet from the height field
   planet/clouds.wesl, cloud_field.wesl                    cloud shell and cloud shadows
   planet/vegetation*.wesl       grows, sways and shades vegetation (+ its shadow pass)
