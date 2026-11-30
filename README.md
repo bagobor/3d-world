@@ -224,7 +224,15 @@ so live state is initialised whether the planet was generated or loaded.
 - `moisture` (0..1): spreads inland from oceans, lakes and rivers, decaying with distance
   and with every climb over high ground, so ranges cast rain shadows. It also scales
   rainfall during erosion, so wet coasts carve more than dry interiors.
-- `temperature` (°C, `generation_finalize`): warm equator, cold poles, 6.5 °C/km lapse rate.
+- `temperature` (°C, `generation_finalize`): from the solar energy each texel receives
+  (`insolation.rs`, mirrored in `env_params.wesl`). Annual-mean sunlight is integrated over
+  a day and a circular orbit for the axial tilt (23.44° by default; spin axis +Y), on the
+  texel's actual surface normal, so slopes facing the equator get more sun and slopes
+  facing the pole less (30% of that difference reaches the air). An energy balance in the
+  style of Budyko turns absorbed sunlight into temperature: more energy is warmer, less is
+  colder, and snow and ice reflect more (ice-albedo feedback). Fitted to Earth's zonal
+  means: about 28 °C at the equator, 11 °C at 45°, 0 °C at 60°, -26 °C at the poles. Then
+  the 6.5 °C/km lapse rate. Annual means only: there are no seasons.
 - `biome`: from temperature and precipitation (moisture, dried in the subtropical belt):
   ocean, lake, ice, tundra, desert, boreal and temperate forest, grassland, shrubland,
   savanna, tropical forest. The planet material colours land by biome, with beaches, bare
@@ -304,7 +312,9 @@ is baked, the baked fields are copied to the CPU and the planet is drawn as LOD 
   part of the deterministic surface, from the baked maps, and only appear on mesh levels
   fine enough to resolve their walls.
 - **Snow and rock**: snow follows the baked temperature corrected by the lapse rate to the
-  actual height, so peaks above the snow line are white even inside a warmer 20 km texel;
+  actual height, so peaks above the snow line are white even inside a warmer 20 km texel,
+  and by the sun each pixel's slope catches, so poleward-facing slopes hold snow lower down
+  than sunny ones;
   the snow line is ragged, and cliffs too steep to hold snow stay bare except on ice caps.
   Steep rock in warm, dry country is layered sandstone (red, ochre and cream bands a few tens
   of metres thick), grey rock elsewhere.
