@@ -131,7 +131,7 @@ fn frame(dir: DVec3) -> (DVec3, DVec3) {
 }
 
 /// Rotation taking the model's +Y to `up` and +Z to `forward` (made tangent).
-fn orient(up: DVec3, forward: DVec3) -> Quat {
+pub(super) fn orient(up: DVec3, forward: DVec3) -> Quat {
     let f = (forward - up * forward.dot(up)).normalize_or(frame(up).0);
     let right = up.cross(f);
     Quat::from_mat3(&Mat3::from_cols(right.as_vec3(), up.as_vec3(), f.as_vec3()))
